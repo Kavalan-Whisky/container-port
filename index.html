@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>貨櫃碼頭橋式起重機排程 Container Port｜不可交叉約束與 Makespan 最佳化</title>
+<style>
+:root{--bg:#0b1220;--panel:#121c2e;--panel2:#1a2740;--ink:#eaf1fb;--mut:#9db2cc;--acc:#ffb454;--acc2:#4cc9f0;--good:#6ee7a0;--bad:#ff6b7a;--line:#263652}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.55}
+header{padding:20px 16px 6px;max-width:1180px;margin:0 auto}
+h1{font-size:clamp(22px,4.5vw,34px);margin:0 0 4px}
+.sub{color:var(--mut);margin:0 0 6px;font-size:15px}
+main{max-width:1180px;margin:0 auto;padding:10px 16px 24px;display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:920px){main{grid-template-columns:minmax(0,1fr) 320px}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card h2{font-size:17px;margin:0 0 8px}
+canvas{display:block;width:100%;height:auto;border-radius:10px;background:#0d1626}
+#ship{aspect-ratio:16/6}
+#gantt{aspect-ratio:16/8;margin-top:10px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mut);margin-top:8px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 2px}
+button,select{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px 14px;font-size:15px;cursor:pointer;min-height:42px}
+button:hover{border-color:var(--acc)}button.primary{background:var(--acc);color:#23160a;border-color:var(--acc);font-weight:700}
+button[aria-pressed="true"]{background:var(--acc2);color:#08131c;border-color:var(--acc2);font-weight:700}
+label.ctl{display:block;font-size:14px;color:var(--mut);margin:12px 0 2px}
+label.ctl b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:32px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:10px}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+.stat .k{font-size:12px;color:var(--mut)}.stat .v{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+.stat .v small{font-size:12px;color:var(--mut);font-weight:400}
+table{width:100%;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left}th{color:var(--mut);font-weight:600}
+.note{font-size:13.5px;color:var(--mut)}
+.note b{color:var(--ink)}
+#status{font-size:14.5px;margin:8px 0 0}
+.warn{color:var(--acc);font-weight:700}
+footer{max-width:1180px;margin:0 auto;padding:6px 16px 28px;color:var(--mut);font-size:13px}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<header>
+<h1>🚢 貨櫃碼頭橋式起重機排程</h1>
+<p class="sub">Quay Crane Scheduling：把船邊的 bay（貨櫃艙段）分給多台橋式起重機（QC），在「起重機不可交叉、須保持安全距離」的約束下，用動態規劃找出讓 <b>makespan</b>（最後一台完工時間）最小的連續分區，並和天真平均分法比較；再檢查堆場卡車是否反而成為瓶頸。</p>
+</header>
+<main>
+<section class="card">
+<h2>船邊配置與各 bay 工作量（moves）</h2>
+<canvas id="ship" width="960" height="360" aria-label="船舶 bay 工作量與起重機分區圖"></canvas>
+<div class="legend" id="legend"></div>
+<h2 style="margin-top:16px">排程甘特圖（Gantt）</h2>
+<canvas id="gantt" width="960" height="480" aria-label="起重機排程甘特圖"></canvas>
+<div class="legend"><span>■ 各色塊＝該起重機在某 bay 的作業</span><span>□ 空隙＝移動／換 bay 設定時間</span><span>虛線＝天真分法的 makespan</span></div>
+<p id="status"></p>
+<div class="stats">
+<div class="stat"><div class="k">最佳化 makespan</div><div class="v" id="stMake">–</div></div>
+<div class="stat"><div class="k">天真分法 makespan</div><div class="v" id="stNaive">–</div></div>
+<div class="stat"><div class="k">改善幅度</div><div class="v" id="stGain">–</div></div>
+<div class="stat"><div class="k">船舶周轉時間（含靠／離泊）</div><div class="v" id="stTurn">–</div></div>
+<div class="stat"><div class="k">總 moves</div><div class="v" id="stMoves">–</div></div>
+<div class="stat"><div class="k">平均起重機利用率</div><div class="v" id="stUtil">–</div></div>
+</div>
+</section>
+<aside class="card">
+<h2>參數（示意值）</h2>
+<label class="ctl">Bay 數量 <b id="vBays"></b></label>
+<input type="range" id="rngBays" min="8" max="28" step="1" value="18">
+<label class="ctl">橋式起重機數量 <b id="vCranes"></b></label>
+<input type="range" id="rngCranes" min="2" max="7" step="1" value="4">
+<label class="ctl">起重機速率（moves／小時） <b id="vRate"></b></label>
+<input type="range" id="rngRate" min="15" max="45" step="1" value="28">
+<label class="ctl">堆場卡車數量 <b id="vTrucks"></b></label>
+<input type="range" id="rngTrucks" min="4" max="60" step="1" value="24">
+<label class="ctl">卡車每趟循環（分鐘） <b id="vCycle"></b></label>
+<input type="range" id="rngCycle" min="3" max="14" step="0.5" value="7">
+<label class="ctl">工作量分布</label>
+<select id="selPattern" style="width:100%">
+<option value="midship">船舯集中（常見：中段 bay 最重）</option>
+<option value="bow">船艏偏重</option>
+<option value="uniform">大致均勻</option>
+<option value="random">隨機（種子決定）</option>
+</select>
+<div class="row">
+<button id="btnSeed" class="primary">🎲 換一艘船（新種子）</button>
+<button id="btnMode" aria-pressed="false">顯示天真分法甘特圖</button>
+</div>
+<p class="note" style="margin-top:14px"><b>模型說明</b></p>
+<p class="note">起重機在同一軌道上行駛、<b>不可交叉</b>，因此每台起重機負責一段<b>連續</b>的 bay 區間，區間互不重疊且依序排列——這正是不可交叉約束的等價形式（另以相鄰區間至少間隔的作業順序避免碰撞）。區間成本＝moves／速率＋跨 bay 移動時間＋每 bay 設定時間。</p>
+<p class="note"><b>最佳化</b>：對「切成 K 段連續區間、最小化最長區間成本」做動態規劃（DP），在連續分區的前提下這是<b>精確最佳解</b>，不是近似。天真分法則只按 bay 數量平均切分、不看工作量。</p>
+<p class="note"><b>卡車瓶頸</b>：每 move 需要一趟卡車循環，卡車池總吞吐上限＝卡車數÷循環時間。有效 makespan 取 max(起重機 makespan, 總 moves÷卡車吞吐)；若後者較大，起重機將因等卡車而閒置（starvation）。</p>
+<p class="note">所有速率、時間與工作量皆為<b>示意參數</b>，非任何實際碼頭資料；真實排程還需考慮艙蓋、配載順序、潮汐窗口與人力班表。</p>
+</aside>
+<section class="card">
+<h2>各起重機分區明細</h2>
+<div class="scroll"><table id="tbl">
+<thead><tr><th>起重機</th><th>負責 bay</th><th>moves</th><th>作業（h）</th><th>移動＋設定（h）</th><th>完工（h）</th><th>利用率</th></tr></thead>
+<tbody></tbody></table></div>
+<p class="note" id="bottleneck"></p>
+</section>
+</main>
+<footer>
+<p>免責聲明：本頁為教育／示範用途的排程模型，所有參數（起重機速率、卡車循環、工作量分布）均為示意值，不代表任何實際港口、碼頭或船舶的營運資料，亦不構成營運決策建議。計算全在本機瀏覽器執行，不蒐集任何資料。</p>
+</footer>
+<script>
+"use strict";
+/* ---------- core model (pure, testable) ---------- */
+function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+const DEFAULTS={rate:28,travelPerBay:0.06,setupPerBay:0.08,trucks:24,truckCycleMin:7,berthH:1.0,departH:0.5};
+function generateWorkload(n,pattern,seed){
+  const rnd=mulberry32(seed),w=[];
+  for(let i=0;i<n;i++){
+    const x=n===1?0.5:i/(n-1);let base;
+    if(pattern==="uniform")base=55;
+    else if(pattern==="bow")base=25+95*Math.pow(1-x,1.6);
+    else if(pattern==="random")base=15+110*rnd()*rnd()+30*rnd();
+    else base=22+105*Math.exp(-Math.pow((x-0.5)/0.26,2)); /* midship */
+    const jitter=pattern==="random"?1:(0.78+0.44*rnd());
+    w.push(Math.max(4,Math.round(base*jitter)));
+  }
+  return w;
+}
+/* cost (hours) for one crane serving bays i..j inclusive, left to right */
+function zoneCost(work,i,j,p){
+  let moves=0;for(let b=i;b<=j;b++)moves+=work[b];
+  const bays=j-i+1;
+  return{moves,bays,workH:moves/p.rate,overheadH:(bays-1)*p.travelPerBay+bays*p.setupPerBay,
+         totalH:moves/p.rate+(bays-1)*p.travelPerBay+bays*p.setupPerBay};
+}
+/* exact DP: partition into K contiguous non-empty zones minimising max zone cost */
+function optimalPartition(work,K,p){
+  const n=work.length;K=Math.max(1,Math.min(K,n));
+  const cost=[];for(let i=0;i<n;i++){cost.push([]);for(let j=0;j<n;j++)cost[i].push(j>=i?zoneCost(work,i,j,p).totalH:Infinity);}
+  const dp=[],par=[];
+  for(let k=0;k<=K;k++){dp.push(new Array(n+1).fill(Infinity));par.push(new Array(n+1).fill(-1));}
+  dp[0][0]=0;
+  for(let k=1;k<=K;k++)for(let j=k;j<=n-(K-k);j++){
+    for(let i=k-1;i<j;i++){
+      const v=Math.max(dp[k-1][i],cost[i][j-1]);
+      if(v<dp[k][j]){dp[k][j]=v;par[k][j]=i;}
+    }
+  }
+  const zones=[];let j=n;
+  for(let k=K;k>=1;k--){const i=par[k][j];zones.unshift([i,j-1]);j=i;}
+  return{zones,makespan:dp[K][n]};
+}
+/* naive: equal bay count per crane, ignoring workload */
+function naivePartition(work,K,p){
+  const n=work.length;K=Math.max(1,Math.min(K,n));
+  const zones=[];let start=0;
+  for(let k=0;k<K;k++){
+    const size=Math.ceil((n-start)/(K-k));
+    zones.push([start,start+size-1]);start+=size;
+  }
+  const makespan=Math.max.apply(null,zones.map(z=>zoneCost(work,z[0],z[1],p).totalH));
+  return{zones,makespan};
+}
+/* expand a partition into per-crane task lists with start/end hours */
+function schedule(work,zones,p){
+  return zones.map(function(z,ci){
+    let t=0;const tasks=[];
+    for(let b=z[0];b<=z[1];b++){
+      if(b>z[0])t+=p.travelPerBay;
+      t+=p.setupPerBay;
+      const dur=work[b]/p.rate;
+      tasks.push({bay:b,moves:work[b],start:t,end:t+dur});
+      t+=dur;
+    }
+    const c=zoneCost(work,z[0],z[1],p);
+    return{crane:ci,from:z[0],to:z[1],moves:c.moves,workH:c.workH,overheadH:c.overheadH,finish:t,tasks};
+  });
+}
+function evaluate(work,K,p){
+  const opt=optimalPartition(work,K,p),naive=naivePartition(work,K,p);
+  const totalMoves=work.reduce((a,b)=>a+b,0);
+  const truckRate=p.trucks/(p.truckCycleMin/60); /* moves per hour the truck pool can sustain */
+  const truckBoundH=totalMoves/truckRate;
+  const effMakespan=Math.max(opt.makespan,truckBoundH);
+  const sched=schedule(work,opt.zones,p);
+  const util=sched.map(s=>s.workH/effMakespan);
+  return{work,K,opt,naive,totalMoves,truckRate,truckBoundH,effMakespan,
+    naiveEff:Math.max(naive.makespan,truckBoundH),
+    gainPct:naive.makespan>0?(1-opt.makespan/naive.makespan)*100:0,
+    turnaroundH:p.berthH+effMakespan+p.departH,
+    bottleneck:truckBoundH>opt.makespan?"truck":"crane",
+    starvationPct:effMakespan>0?Math.max(0,(1-opt.makespan/effMakespan)*100):0,
+    schedule:sched,naiveSchedule:schedule(work,naive.zones,p),
+    avgUtil:util.reduce((a,b)=>a+b,0)/util.length};
+}
+window.__app={mulberry32,DEFAULTS,generateWorkload,zoneCost,optimalPartition,naivePartition,schedule,evaluate};
+
+/* ---------- UI ---------- */
+const $=id=>document.getElementById(id);
+const COLORS=["#ffb454","#4cc9f0","#6ee7a0","#f72585","#b388ff","#ffd166","#80ed99"];
+let seed=20261214,showNaive=false,last=null;
+function params(){
+  return Object.assign({},DEFAULTS,{
+    rate:+$("rngRate").value,trucks:+$("rngTrucks").value,truckCycleMin:+$("rngCycle").value});
+}
+function fmtH(h){return h.toFixed(2)+" <small>h</small>";}
+function drawShip(ev){
+  const cv=$("ship"),ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+  const W=cv.width,H=cv.height,n=ev.work.length,max=Math.max.apply(null,ev.work);
+  ctx.clearRect(0,0,W,H);
+  const padL=46,padR=16,padT=54,padB=44,bw=(W-padL-padR)/n,base=H-padB;
+  /* hull */
+  ctx.fillStyle="#1a2740";ctx.beginPath();
+  ctx.moveTo(padL-26,base+6);ctx.lineTo(W-padR+8,base+6);ctx.lineTo(W-padR-34,base+30);ctx.lineTo(padL+6,base+30);ctx.closePath();ctx.fill();
+  ctx.fillStyle="#9db2cc";ctx.font="13px system-ui";ctx.fillText("船艏 ◀",padL-30,padT-30);
+  ctx.fillText("▶ 船艉",W-padR-52,padT-30);
+  const zoneOf=new Array(n);
+  ev.opt.zones.forEach((z,ci)=>{for(let b=z[0];b<=z[1];b++)zoneOf[b]=ci;});
+  for(let b=0;b<n;b++){
+    const h=(base-padT)*ev.work[b]/max,x=padL+b*bw;
+    ctx.fillStyle=COLORS[zoneOf[b]%COLORS.length];
+    ctx.globalAlpha=0.88;ctx.fillRect(x+1.5,base-h,Math.max(2,bw-3),h);ctx.globalAlpha=1;
+    if(bw>22){ctx.fillStyle="#eaf1fb";ctx.font="11px system-ui";ctx.textAlign="center";
+      ctx.fillText(String(ev.work[b]),x+bw/2,base-h-5);ctx.textAlign="left";}
+    if(b%2===0||bw>30){ctx.fillStyle="#9db2cc";ctx.font="11px system-ui";ctx.textAlign="center";
+      ctx.fillText(String(b+1),x+bw/2,base+18);ctx.textAlign="left";}
+  }
+  /* crane markers above zone centres */
+  ev.opt.zones.forEach((z,ci)=>{
+    const cx=padL+((z[0]+z[1]+1)/2)*bw;
+    ctx.strokeStyle=COLORS[ci%COLORS.length];ctx.lineWidth=3;
+    ctx.beginPath();ctx.moveTo(padL+z[0]*bw+2,padT-18);ctx.lineTo(padL+(z[1]+1)*bw-2,padT-18);ctx.stroke();
+    ctx.fillStyle=COLORS[ci%COLORS.length];ctx.font="bold 13px system-ui";ctx.textAlign="center";
+    ctx.fillText("QC"+(ci+1),cx,padT-24);ctx.textAlign="left";
+  });
+  ctx.fillStyle="#9db2cc";ctx.font="12px system-ui";ctx.fillText("bay 編號 →",padL,base+36);
+}
+function drawGantt(ev){
+  const cv=$("gantt"),ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+  const W=cv.width,H=cv.height,sched=showNaive?ev.naiveSchedule:ev.schedule;
+  const tMax=Math.max(ev.naiveEff,ev.effMakespan)*1.04;
+  const padL=64,padR=18,padT=30,padB=36,rowH=(H-padT-padB)/sched.length;
+  ctx.clearRect(0,0,W,H);
+  const x=t=>padL+(W-padL-padR)*t/tMax;
+  ctx.font="12px system-ui";
+  for(let t=0;t<=tMax;t+=Math.max(1,Math.round(tMax/8))){
+    ctx.strokeStyle="#263652";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x(t),padT);ctx.lineTo(x(t),H-padB);ctx.stroke();
+    ctx.fillStyle="#9db2cc";ctx.textAlign="center";ctx.fillText(t+"h",x(t),H-padB+18);ctx.textAlign="left";
+  }
+  sched.forEach((s,ci)=>{
+    const y=padT+ci*rowH+5,h=Math.min(34,rowH-12);
+    ctx.fillStyle="#eaf1fb";ctx.font="bold 13px system-ui";ctx.fillText("QC"+(ci+1),14,y+h/2+4);
+    ctx.fillStyle="#1a2740";ctx.fillRect(padL,y,W-padL-padR,h);
+    s.tasks.forEach(tk=>{
+      ctx.fillStyle=COLORS[ci%COLORS.length];ctx.globalAlpha=0.9;
+      ctx.fillRect(x(tk.start),y,Math.max(1.5,x(tk.end)-x(tk.start)),h);ctx.globalAlpha=1;
+      if(x(tk.end)-x(tk.start)>30){ctx.fillStyle="#0b1220";ctx.font="11px system-ui";ctx.textAlign="center";
+        ctx.fillText("B"+(tk.bay+1),(x(tk.start)+x(tk.end))/2,y+h/2+4);ctx.textAlign="left";}
+    });
+    ctx.fillStyle="#eaf1fb";ctx.font="12px system-ui";
+    ctx.fillText(s.finish.toFixed(2)+"h",Math.min(x(s.finish)+5,W-52),y+h/2+4);
+  });
+  /* naive makespan reference */
+  ctx.strokeStyle="#ff6b7a";ctx.setLineDash([6,5]);ctx.lineWidth=2;
+  ctx.beginPath();ctx.moveTo(x(ev.naive.makespan),padT-6);ctx.lineTo(x(ev.naive.makespan),H-padB);ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle="#ff6b7a";ctx.font="12px system-ui";ctx.fillText("天真分法 "+ev.naive.makespan.toFixed(2)+"h",Math.min(x(ev.naive.makespan)+5,W-130),padT-12);
+  if(ev.bottleneck==="truck"){
+    ctx.strokeStyle="#ffb454";ctx.setLineDash([3,4]);
+    ctx.beginPath();ctx.moveTo(x(ev.effMakespan),padT-6);ctx.lineTo(x(ev.effMakespan),H-padB);ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle="#ffb454";ctx.fillText("卡車瓶頸 "+ev.effMakespan.toFixed(2)+"h",Math.max(padL,x(ev.effMakespan)-118),padT-12);
+  }
+}
+function render(){
+  const n=+$("rngBays").value,K=Math.min(+$("rngCranes").value,n),p=params();
+  $("vBays").textContent=n;$("vCranes").textContent=K;$("vRate").textContent=p.rate;
+  $("vTrucks").textContent=p.trucks;$("vCycle").textContent=p.truckCycleMin+" 分";
+  const work=generateWorkload(n,$("selPattern").value,seed);
+  const ev=evaluate(work,K,p);last=ev;
+  drawShip(ev);drawGantt(ev);
+  $("legend").innerHTML=ev.opt.zones.map((z,ci)=>
+    '<span style="color:'+COLORS[ci%COLORS.length]+'">■</span> QC'+(ci+1)+"：bay "+(z[0]+1)+"–"+(z[1]+1)).join(" ");
+  $("stMake").innerHTML=fmtH(ev.effMakespan);
+  $("stNaive").innerHTML=fmtH(ev.naiveEff);
+  $("stGain").innerHTML=ev.gainPct.toFixed(1)+" <small>%（起重機排程）</small>";
+  $("stTurn").innerHTML=fmtH(ev.turnaroundH);
+  $("stMoves").textContent=ev.totalMoves;
+  $("stUtil").innerHTML=(ev.avgUtil*100).toFixed(0)+" <small>%</small>";
+  $("status").innerHTML=ev.bottleneck==="truck"
+    ?'⚠️ <span class="warn">瓶頸在堆場卡車</span>：卡車池吞吐上限 '+ev.truckRate.toFixed(0)+' moves/h，起重機合計能力 '+(K*p.rate)+' moves/h，起重機約 ' +ev.starvationPct.toFixed(0)+'% 時間在等卡車——加起重機沒用，要加卡車或縮短循環。'
+    :'✅ 瓶頸在起重機排程：卡車池吞吐 '+ev.truckRate.toFixed(0)+' moves/h 足以餵飽 '+K+' 台起重機（合計 '+(K*p.rate)+' moves/h）。最佳分區比天真平均切法快 '+ev.gainPct.toFixed(1)+'%。';
+  const tb=$("tbl").querySelector("tbody");
+  tb.innerHTML=ev.schedule.map(s=>"<tr><td>QC"+(s.crane+1)+"</td><td>"+(s.from+1)+"–"+(s.to+1)+"</td><td>"+s.moves+
+    "</td><td>"+s.workH.toFixed(2)+"</td><td>"+s.overheadH.toFixed(2)+"</td><td>"+s.finish.toFixed(2)+
+    "</td><td>"+(s.workH/ev.effMakespan*100).toFixed(0)+"%</td></tr>").join("");
+  $("bottleneck").textContent="卡車下限時間（總 moves ÷ 卡車吞吐）＝ "+ev.truckBoundH.toFixed(2)+" h；起重機最佳 makespan ＝ "+
+    ev.opt.makespan.toFixed(2)+" h；有效 makespan 取兩者較大值。船舶周轉＝靠泊 "+p.berthH+" h＋有效 makespan＋離泊 "+p.departH+" h。";
+}
+["rngBays","rngCranes","rngRate","rngTrucks","rngCycle","selPattern"].forEach(id=>$(id).addEventListener("input",render));
+$("btnSeed").addEventListener("click",()=>{seed=(seed*1103515245+12345)>>>0;render();});
+$("btnMode").addEventListener("click",e=>{showNaive=!showNaive;
+  e.currentTarget.setAttribute("aria-pressed",String(showNaive));
+  e.currentTarget.textContent=showNaive?"顯示最佳化甘特圖":"顯示天真分法甘特圖";
+  if(last)drawGantt(last);});
+render();
+</script>
+</body>
+</html>
